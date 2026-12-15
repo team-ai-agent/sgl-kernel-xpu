@@ -17,6 +17,24 @@ source /PATH/TO/ONEAPI/setvars.sh
 pip install -v .
 ```
 
+### Qwen3.5 long-prefill regression
+
+For Intel XPU deployments affected by SGLANGT-2257, build with the standalone
+GDN chunk-prefill repair from upstream PR #628. The companion SGLang projection
+view optimization (PR #51831) requires this kernel repair and must not be
+deployed against the older kernel wheel. Keep the existing `intel_xpu` attention
+and linear-attention backends; no new launch flags are required.
+
+Validate output and final-state parity before benchmarking:
+
+```bash
+python -m pytest -q tests/test_gated_delta_rule.py tests/test_gated_delta_rule_verify.py
+python benchmark/bench_gdn_chunk_dispatch.py --help
+```
+
+Runtime-JIT deployments must rebuild the package, including the updated chunk
+template revision, to avoid reusing stale compiled kernel headers.
+
 ### Optional Build Toggles
 
 You can selectively disable feature groups during build with these environment
