@@ -130,6 +130,17 @@ struct QSAMqaDecodeKernel {
     const int64_t first_col = (group % tiles) * kColumnsPerTile + (item.get_local_id(0) / kSubgroup) * kSubgroup;
     const int64_t col = first_col + item.get_local_id(0) % kSubgroup;
     const int lane = item.get_local_id(0) % kSubgroup;
+    // The output is max_model_len wide, but only columns below the row's
+    // length (and the table capacity) can score. A sub-group whose 16 columns
+    // all lie past that bound writes only -INF, exactly as the scoring path
+    // below would, so it skips the paged-key gather and DPAS. The bound is
+    // uniform across the sub-group, which owns its own MMA, so the exit is
+    // safe; this keeps decode cost proportional to the live context rather
+    // than to the (graph-static) max_model_len.
+    if (first_col >= sycl::min(static_cast<int64_t>(lengths[row]), static_cast<int64_t>(capacity))) {
+      if (col < columns) logits[row * columns + col] = -INFINITY;
+      return;
+    }
     float score[kHeads] = {};
     auto c = cute::make_tensor(cute::make_rmem_ptr(score), cute::make_layout(cute::Shape<cute::Int<kHeads>>{}));
     for (int step = 0; step < kDim / kSubgroup; ++step) {
