@@ -30,16 +30,27 @@ constexpr int kColumnsPerTile = kThreads;
 
 template <typename T>
 cute::bfloat16_t as_bf16(T value) {
-  if constexpr (std::is_same_v<T, bf16>)
+  if constexpr (std::is_same_v<T, bf16>) {
     return sycl::bit_cast<cute::bfloat16_t>(value);
-  else
-    return sycl::bit_cast<cute::bfloat16_t>(bf16(float(value)));
+  } else {
+    // E4M3 -> FP16 by bit placement: the 7 magnitude bits land in the FP16
+    // exponent/mantissa fields, which scales every value (subnormals included)
+    // by exactly 2^-8; the hardware FP16 -> FP32 conversion and 2^8 undo it.
+    // Much cheaper than the generic E4M3 decode, which dominated FP8 scoring.
+    // (E4M3 NaN maps to a finite value; QSA index keys are never NaN.)
+    const uint16_t bits = sycl::bit_cast<uint8_t>(value);
+    const uint16_t half_bits = static_cast<uint16_t>(((bits & 0x80) << 8) | ((bits & 0x7f) << 7));
+    const float widened = static_cast<float>(sycl::bit_cast<sycl::half>(half_bits)) * 256.0f;
+    return sycl::bit_cast<cute::bfloat16_t>(bf16(widened));
+  }
 }
 
-template <typename T>
+// TQ / TK: BF16 or FP8 E4M3 queries and keys (an FP8 index cache scored with
+// BF16 queries, or both FP8); both are widened to BF16 for the DPAS.
+template <typename TQ, typename TK>
 struct QSAMqaPrefillKernel {
-  const T* q;
-  const T* k;
+  const TQ* q;
+  const TK* k;
   const int32_t* starts;
   const int32_t* ends;
   float* logits;
@@ -108,10 +119,10 @@ struct QSAMqaPrefillKernel {
   }
 };
 
-template <typename T>
+template <typename TQ, typename TK>
 struct QSAMqaDecodeKernel {
-  const T* q;
-  const T* cache;
+  const TQ* q;
+  const TK* cache;
   const int32_t* pages;
   const int32_t* lengths;
   float* logits;
@@ -191,6 +202,24 @@ float inverse_scale(std::optional<double> score_scale) {
   return static_cast<float>(1.0 / scale);
 }
 
+// Keys are BF16 or FP8; FP8 queries need FP8 keys.
+void check_kv_dtype(const at::Tensor& q, const at::Tensor& k) {
+  TORCH_CHECK(
+      k.scalar_type() == q.scalar_type() || (q.scalar_type() == at::kBFloat16 && k.scalar_type() == at::kFloat8_e4m3fn),
+      "QSA MQA keys must match the query dtype, or be float8_e4m3fn with BF16 queries");
+}
+
+// Run launch(TQ*, TK*) for the dtypes of q and k (checked by check_kv_dtype).
+template <typename Launch>
+void dispatch_qk(const at::Tensor& q, const at::Tensor& k, Launch&& launch) {
+  if (q.scalar_type() == at::kFloat8_e4m3fn)
+    launch(static_cast<fp8*>(nullptr), static_cast<fp8*>(nullptr));
+  else if (k.scalar_type() == at::kFloat8_e4m3fn)
+    launch(static_cast<bf16*>(nullptr), static_cast<fp8*>(nullptr));
+  else
+    launch(static_cast<bf16*>(nullptr), static_cast<bf16*>(nullptr));
+}
+
 void check_same_device(const at::Tensor& q, const at::Tensor& tensor) {
   CHECK_INPUT(tensor);
   TORCH_CHECK(q.device() == tensor.device(), "QSA MQA tensors must be on the same device");
@@ -209,7 +238,7 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_prefill(
     check_same_device(q, *tensor);
   CHECK_DIM(3, k);
   CHECK_SHAPE(k, k.size(0), 1, kDim);
-  TORCH_CHECK(k.scalar_type() == q.scalar_type(), "QSA MQA Q/K dtype mismatch: both must be BF16 or float8_e4m3fn");
+  check_kv_dtype(q, k);
   TORCH_CHECK(
       row_starts.scalar_type() == at::kInt && row_ends.scalar_type() == at::kInt,
       "QSA MQA prefill requires int32 row ranges [rows]");
@@ -224,15 +253,16 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_prefill(
   if (!rows || !columns) return out;
   const int tiles = (columns - 1) / kColumnsPerTile + 1;
   auto& queue = at::xpu::getCurrentXPUStream().queue();
-  auto launch = [&](auto* input) {
-    using T = std::remove_pointer_t<decltype(input)>;
+  auto launch = [&](auto* query_type, auto* key_type) {
+    using TQ = std::remove_pointer_t<decltype(query_type)>;
+    using TK = std::remove_pointer_t<decltype(key_type)>;
     sycl_kernel_submit(
         static_cast<int64_t>((rows - 1) / kRowsPerTile + 1) * tiles * kThreads,
         static_cast<int64_t>(kThreads),
         queue,
-        QSAMqaPrefillKernel<T>{
-            reinterpret_cast<const T*>(q.data_ptr()),
-            reinterpret_cast<const T*>(k.data_ptr()),
+        QSAMqaPrefillKernel<TQ, TK>{
+            reinterpret_cast<const TQ*>(q.data_ptr()),
+            reinterpret_cast<const TK*>(k.data_ptr()),
             row_starts.data_ptr<int32_t>(),
             row_ends.data_ptr<int32_t>(),
             out.data_ptr<float>(),
@@ -241,10 +271,7 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_prefill(
             tiles,
             scale});
   };
-  if (q.scalar_type() == at::kBFloat16)
-    launch(static_cast<bf16*>(nullptr));
-  else
-    launch(static_cast<fp8*>(nullptr));
+  dispatch_qk(q, k, launch);
   return out;
 }
 
@@ -260,8 +287,7 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_decode(
     check_same_device(q, *tensor);
   CHECK_DIM(4, k_cache);
   CHECK_SHAPE(k_cache, k_cache.size(0), k_cache.size(1), 1, kDim);
-  TORCH_CHECK(
-      k_cache.scalar_type() == q.scalar_type(), "QSA MQA Q/K dtype mismatch: both must be BF16 or float8_e4m3fn");
+  check_kv_dtype(q, k_cache);
   TORCH_CHECK(
       page_table.scalar_type() == at::kInt && context_lens.scalar_type() == at::kInt,
       "QSA MQA decode requires int32 page_table [rows, pages] and context_lens [rows]");
@@ -285,15 +311,16 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_decode(
   const int page_size = static_cast<int>(k_cache.size(1));
   const int width = static_cast<int>(page_table.size(1));
   auto& queue = at::xpu::getCurrentXPUStream().queue();
-  auto launch = [&](auto* input) {
-    using T = std::remove_pointer_t<decltype(input)>;
+  auto launch = [&](auto* query_type, auto* key_type) {
+    using TQ = std::remove_pointer_t<decltype(query_type)>;
+    using TK = std::remove_pointer_t<decltype(key_type)>;
     sycl_kernel_submit(
         static_cast<int64_t>(rows) * tiles * kThreads,
         static_cast<int64_t>(kThreads),
         queue,
-        QSAMqaDecodeKernel<T>{
-            reinterpret_cast<const T*>(q.data_ptr()),
-            reinterpret_cast<const T*>(k_cache.data_ptr()),
+        QSAMqaDecodeKernel<TQ, TK>{
+            reinterpret_cast<const TQ*>(q.data_ptr()),
+            reinterpret_cast<const TK*>(k_cache.data_ptr()),
             page_table.data_ptr<int32_t>(),
             context_lens.data_ptr<int32_t>(),
             out.data_ptr<float>(),
@@ -305,9 +332,6 @@ SGL_KERNEL_EXPORT at::Tensor qsa_mqa_decode(
             tiles,
             scale});
   };
-  if (q.scalar_type() == at::kBFloat16)
-    launch(static_cast<bf16*>(nullptr));
-  else
-    launch(static_cast<fp8*>(nullptr));
+  dispatch_qk(q, k_cache, launch);
   return out;
 }
