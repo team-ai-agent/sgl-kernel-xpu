@@ -1200,6 +1200,18 @@ at::Tensor qsa_sparse_attention(
     const at::Tensor& token_slots,
     std::optional<double> softmax_scale);
 
+at::Tensor qsa_sparse_prefill_mxfp4(
+    const at::Tensor& q,
+    const at::Tensor& k_cache,
+    const at::Tensor& v_cache,
+    const at::Tensor& k_scales,
+    const at::Tensor& v_scales,
+    const at::Tensor& slots,
+    const at::Tensor& cu_q,
+    const at::Tensor& kv_lens,
+    double softmax_scale,
+    int64_t max_q);
+
 at::Tensor qsa_mqa_prefill(
     const at::Tensor& q,
     const at::Tensor& k,

@@ -97,6 +97,7 @@ suites = {
         TestFile("test_chunked_sgmv_lora_shrink_fwd.py"),
         TestFile("test_chunked_sgmv_lora_expand_fwd.py"),
         TestFile("test_qsa_sparse_attention.py"),
+        TestFile("test_qsa_sparse_prefill_mxfp4.py"),
         TestFile("test_qsa_mqa.py"),
         TestFile("test_qsa_prepare.py"),
         TestFile("test_qwen4_ple_gate.py"),

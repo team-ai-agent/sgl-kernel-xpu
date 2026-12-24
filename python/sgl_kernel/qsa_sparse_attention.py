@@ -18,6 +18,38 @@ def qsa_sparse_attention(
     )
 
 
+def qsa_sparse_prefill_mxfp4(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    k_scales: torch.Tensor,
+    v_scales: torch.Tensor,
+    slots: torch.Tensor,
+    cu_q: torch.Tensor,
+    kv_lens: torch.Tensor,
+    softmax_scale: float,
+    max_q: int,
+) -> torch.Tensor:
+    """Sparse chunk prefill over an MXFP4 KV pool (Xe2): every query row attends to
+    the pool slots in its row of ``slots`` (-1: none) that are causally visible.
+
+    ``k_cache``/``v_cache`` are E2M1 code bytes ``[slots, kv_heads, 128]``,
+    ``k_scales``/``v_scales`` their UE8M0 exponents ``[slots, kv_heads, 8]``; ``cu_q``
+    and ``kv_lens`` give each entry's query rows and context length."""
+    return torch.ops.sgl_kernel.qsa_sparse_prefill_mxfp4(
+        q,
+        k_cache,
+        v_cache,
+        k_scales.view(torch.uint8),
+        v_scales.view(torch.uint8),
+        slots,
+        cu_q,
+        kv_lens,
+        softmax_scale,
+        max_q,
+    )
+
+
 def qsa_mqa_prefill(
     q: torch.Tensor,
     k: torch.Tensor,
