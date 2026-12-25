@@ -243,6 +243,7 @@ from sgl_kernel.qsa_sparse_attention import (
     qsa_mqa_decode,
     qsa_mqa_prefill,
     qsa_sparse_attention,
+    qsa_sparse_decode_mxfp4,
     qsa_sparse_prefill_mxfp4,
 )
 from sgl_kernel.sampling import (

@@ -196,6 +196,11 @@ TORCH_LIBRARY_FRAGMENT(sgl_kernel, m) {
       "qsa_sparse_prefill_mxfp4(Tensor q, Tensor k_cache, Tensor v_cache, Tensor k_scales, Tensor v_scales, "
       "Tensor slots, Tensor cu_q, Tensor kv_lens, float softmax_scale, int max_q) -> Tensor");
   m.impl("qsa_sparse_prefill_mxfp4", torch::kXPU, &qsa_sparse_prefill_mxfp4);
+  m.def(
+      "qsa_sparse_decode_mxfp4(Tensor q, Tensor k_cache, Tensor v_cache, Tensor k_scales, Tensor v_scales, "
+      "Tensor req_to_token, Tensor row_req, Tensor indices, Tensor seq_lens, float softmax_scale, int num_splits) -> "
+      "Tensor");
+  m.impl("qsa_sparse_decode_mxfp4", torch::kXPU, &qsa_sparse_decode_mxfp4);
   m.def("qsa_mqa_prefill(Tensor q, Tensor k, Tensor row_starts, Tensor row_ends, float? score_scale=None) -> Tensor");
   m.impl("qsa_mqa_prefill", torch::kXPU, &qsa_mqa_prefill);
   m.def(

@@ -1212,6 +1212,19 @@ at::Tensor qsa_sparse_prefill_mxfp4(
     double softmax_scale,
     int64_t max_q);
 
+at::Tensor qsa_sparse_decode_mxfp4(
+    const at::Tensor& q,
+    const at::Tensor& k_cache,
+    const at::Tensor& v_cache,
+    const at::Tensor& k_scales,
+    const at::Tensor& v_scales,
+    const at::Tensor& req_to_token,
+    const at::Tensor& row_req,
+    const at::Tensor& indices,
+    const at::Tensor& seq_lens,
+    double softmax_scale,
+    int64_t num_splits);
+
 at::Tensor qsa_mqa_prefill(
     const at::Tensor& q,
     const at::Tensor& k,
